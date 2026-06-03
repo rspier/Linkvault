@@ -14,10 +14,11 @@ COPY . .
 # CGO_ENABLED=0 produces a statically-linked binary.
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o main .
 
-# Use a lightweight distroless image for execution
-FROM gcr.io/distroless/static-debian12:latest
+# Use scratch (completely empty) for the final execution image
+FROM scratch
 
-WORKDIR /
+# Copy SSL certificates for HTTPS requests
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 
 # Copy the binary from the builder stage
 COPY --from=builder /app/main /main
