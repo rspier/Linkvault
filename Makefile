@@ -77,6 +77,10 @@ deploy-backend:
 		--repository-format=docker \
 		--location=us-west1 \
 		--project=$$VITE_FIREBASE_PROJECT_ID 2>/dev/null || true
+	-gcloud artifacts repositories set-cleanup-policies linkvault \
+		--location=us-west1 \
+		--project=$$VITE_FIREBASE_PROJECT_ID \
+		--policy=artifact-policy.json 2>/dev/null || true
 	@echo "Submitting cached multi-stage build to Cloud Build..."
 	cd backend && gcloud builds submit --config cloudbuild.yaml --project=$$VITE_FIREBASE_PROJECT_ID .
 	@echo "Deploying built container image to Cloud Run..."
