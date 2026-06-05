@@ -39,6 +39,7 @@ type LinkInfo struct {
 	Description string   `json:"description"`
 	Tags        []string `json:"tags"`
 	Star        string   `json:"star"`
+	Notes       string   `json:"notes,omitempty"`
 	CreatedAt   string   `json:"created_at"`
 	UpdatedAt   string   `json:"updated_at,omitempty"`
 }
@@ -105,6 +106,7 @@ func (db *FirestoreDB) GetLinks(ctx context.Context, uid string, since *time.Tim
 			Description string   `firestore:"description"`
 			Tags        []string `firestore:"tags"`
 			Star        string   `firestore:"star"`
+			Notes       string   `firestore:"notes"`
 			CreatedAt   string   `firestore:"created_at"`
 			UpdatedAt   string   `firestore:"updated_at"`
 		}
@@ -119,6 +121,7 @@ func (db *FirestoreDB) GetLinks(ctx context.Context, uid string, since *time.Tim
 			Description: data.Description,
 			Tags:        data.Tags,
 			Star:        data.Star,
+			Notes:       data.Notes,
 			CreatedAt:   data.CreatedAt,
 			UpdatedAt:   data.UpdatedAt,
 		})

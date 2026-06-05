@@ -7,6 +7,7 @@ export interface Link {
   created_at: string;
   updated_at?: string;
   star?: string;
+  notes?: string;
 }
 
 export interface LinkAnalysis {

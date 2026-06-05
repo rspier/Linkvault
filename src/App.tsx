@@ -407,6 +407,7 @@ export default function App() {
   const [selectedStarFilter, setSelectedStarFilter] = useState<'all' | 'starred' | 'yellow' | 'blue' | 'green' | 'red' | 'orange'>('all');
   const [isAdding, setIsAdding] = useState(false);
   const [newUrl, setNewUrl] = useState('');
+  const [newNotes, setNewNotes] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
@@ -426,6 +427,7 @@ export default function App() {
   const [editTitle, setEditTitle] = useState('');
   const [editDescription, setEditDescription] = useState('');
   const [editTags, setEditTags] = useState('');
+  const [editNotes, setEditNotes] = useState('');
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [expandedLinkId, setExpandedLinkId] = useState<string | null>(null);
@@ -534,6 +536,7 @@ export default function App() {
       setEditTitle(editingLink.title || '');
       setEditDescription(editingLink.description || '');
       setEditTags(editingLink.tags ? editingLink.tags.join(', ') : '');
+      setEditNotes(editingLink.notes || '');
       setEditError(null);
     }
   }, [editingLink]);
@@ -703,6 +706,7 @@ export default function App() {
         setPendingLinks(prev => [...prev, newUrl]);
       }
       setNewUrl('');
+      setNewNotes('');
       setIsAdding(false);
       setIsLoading(false);
       return;
@@ -733,10 +737,12 @@ export default function App() {
         title: analysis.title || newUrl,
         description: analysis.description || '',
         tags: analysis.tags || [],
+        notes: newNotes.trim(),
         created_at: analysis.created_at || new Date().toISOString()
       });
       
       setNewUrl('');
+      setNewNotes('');
       setIsAdding(false);
     } catch (err: any) {
       console.error('Failed to add link:', err);
@@ -746,6 +752,7 @@ export default function App() {
         setPendingLinks(prev => [...prev, newUrl]);
       }
       setNewUrl('');
+      setNewNotes('');
       setIsAdding(false);
     } finally {
       setIsLoading(false);
@@ -829,6 +836,7 @@ export default function App() {
         title: editTitle,
         description: editDescription,
         tags: tagsArray,
+        notes: editNotes.trim(),
         updated_at: new Date().toISOString()
       });
       
@@ -1231,6 +1239,17 @@ export default function App() {
                                   </span>
                                 </>
                               )}
+                              {link.notes && (
+                                <>
+                                  <span className="text-slate-300 select-none">•</span>
+                                  <span title="Has personal notes" className="inline-flex items-center gap-1 text-slate-500 font-semibold bg-indigo-50/60 px-1.5 py-0.5 rounded border border-indigo-100/40 text-[9px] select-none">
+                                    <svg className="w-2.5 h-2.5 shrink-0 text-indigo-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.5">
+                                      <path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L6.832 19.82a4.5 4.5 0 01-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 011.13-1.897L16.863 4.487zm0 0L19.5 7.125" />
+                                    </svg>
+                                    Notes
+                                  </span>
+                                </>
+                              )}
                               {link.updated_at && (
                                 <>
                                   <span className="text-slate-300 select-none">•</span>
@@ -1264,6 +1283,19 @@ export default function App() {
                                 </span>
                               ))}
                             </div>
+                            {expandedLinkId === link.id && link.notes && (
+                              <div className="mt-4 p-4 bg-indigo-50/20 border border-indigo-100/40 rounded-xl relative" onClick={(e) => e.stopPropagation()}>
+                                <div className="flex items-center gap-1.5 text-slate-500 mb-2">
+                                  <svg className="w-3.5 h-3.5 shrink-0 text-indigo-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.5">
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L6.832 19.82a4.5 4.5 0 01-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 011.13-1.897L16.863 4.487zm0 0L19.5 7.125" />
+                                  </svg>
+                                  <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-700/80">Personal Notes</span>
+                                </div>
+                                <p className="text-sm text-slate-700 font-normal whitespace-pre-wrap leading-relaxed">
+                                  {link.notes}
+                                </p>
+                              </div>
+                            )}
                           </div>
                         </div>
                         <div className="flex flex-row md:flex-col gap-3 md:gap-1.5 mt-4 md:mt-0 justify-end items-center md:items-start opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity border-t border-slate-100 md:border-none pt-3 md:pt-0">
@@ -1827,6 +1859,18 @@ export default function App() {
                   </div>
                 </div>
 
+                <div className="space-y-2">
+                  <label htmlFor="notes" className="text-[10px] font-bold text-slate-400 uppercase tracking-widest ml-1">Personal Notes (Optional)</label>
+                  <textarea
+                    id="notes"
+                    placeholder="Capture thoughts, quotes, or follow-ups..."
+                    value={newNotes}
+                    onChange={(e) => setNewNotes(e.target.value)}
+                    rows={3}
+                    className="w-full bg-slate-100 border-none rounded-xl py-3.5 px-4 text-base focus:ring-2 focus:ring-indigo-500 transition-all outline-none font-medium text-slate-800 resize-none placeholder:text-slate-400"
+                  />
+                </div>
+
                 {error && (
                   <motion.div 
                     initial={{ opacity: 0, scale: 0.95 }}
@@ -1922,6 +1966,19 @@ export default function App() {
                     onChange={(e) => setEditTags(e.target.value)}
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-700 placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 font-normal transition-all text-sm"
                     placeholder="e.g. tech, coding, design"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+                    Personal Notes (Optional)
+                  </label>
+                  <textarea
+                    value={editNotes}
+                    onChange={(e) => setEditNotes(e.target.value)}
+                    rows={4}
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-700 placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 font-normal transition-all text-sm resize-none"
+                    placeholder="Capture thoughts, quotes, or follow-ups..."
                   />
                 </div>
 

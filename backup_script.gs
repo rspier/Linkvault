@@ -66,7 +66,8 @@ function runLinkVaultBackup() {
         link.tags ? link.tags.join(", ") : "",
         link.star || "none",
         link.created_at ? formatDate(link.created_at) : "",
-        link.updated_at ? formatDate(link.updated_at) : ""
+        link.updated_at ? formatDate(link.updated_at) : "",
+        link.notes || ""
       ];
 
       if (linkIdRowMap.hasOwnProperty(link.id)) {
@@ -161,7 +162,7 @@ function getOrCreateSheet(parentFolder) {
   const sheet = ss.getSheets()[0];
   
   if (sheet.getLastRow() === 0) {
-    const headers = ["Link ID", "Title", "URL", "Description", "Tags", "Star", "Saved Date", "Last Modified"];
+    const headers = ["Link ID", "Title", "URL", "Description", "Tags", "Star", "Saved Date", "Last Modified", "Notes"];
     sheet.appendRow(headers);
     const headerRange = sheet.getRange(1, 1, 1, headers.length);
     headerRange.setFontWeight("bold");
