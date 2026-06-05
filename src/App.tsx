@@ -17,7 +17,12 @@ import {
   RefreshCw,
   Pencil,
   Star,
-  ChevronDown
+  ChevronDown,
+  Key,
+  Copy,
+  HelpCircle,
+  ChevronUp,
+  Check
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
@@ -137,6 +142,224 @@ function StarSelector({ currentStar, onSelect }: StarSelectorProps) {
   );
 }
 
+const getAppsScriptTemplate = (origin: string) => `/**
+ * LinkVault Incremental & Paginated Backup Script
+ * Fetches modified links from LinkVault and updates Google Sheets & Drive.
+ * 
+ * SETUP INSTRUCTIONS:
+ * Set the following in Script Properties (Settings -> Script Properties):
+ * 1. API_URL      : ${origin}/api/backup
+ * 2. BACKUP_TOKEN : [Your generated token from LinkVault]
+ */
+
+// 1. Configuration
+const BACKUP_FOLDER_NAME = "LinkVault Backups";
+const SPREADSHEET_NAME = "LinkVault Links";
+const PAGE_LIMIT = 100; // Match backend pagination size
+
+function runLinkVaultBackup() {
+  const token = getBackupToken();
+  if (!token) {
+    Logger.log("Error: BACKUP_TOKEN is not set in Script Properties.");
+    return;
+  }
+
+  const apiUrl = getApiUrl();
+  if (!apiUrl) {
+    Logger.log("Error: API_URL is not set in Script Properties.");
+    return;
+  }
+
+  const executionStartTime = new Date().toISOString();
+  const lastSyncTime = PropertiesService.getScriptProperties().getProperty("LAST_SYNC_TIME") || "";
+  Logger.log("Starting backup. Last sync: " + (lastSyncTime || "NEVER"));
+
+  const folder = getOrCreateFolder(BACKUP_FOLDER_NAME);
+  const sheet = getOrCreateSheet(folder);
+  const linkIdRowMap = buildLinkIdMap(sheet);
+  
+  let pageToken = "";
+  let totalProcessed = 0;
+  let newLinksCount = 0;
+  let updatedLinksCount = 0;
+  let allFetchedLinks = [];
+
+  do {
+    Logger.log("Fetching page of links...");
+    const pageData = fetchPage(token, lastSyncTime, pageToken);
+    
+    if (!pageData || !pageData.links) {
+      Logger.log("Failed to retrieve links.");
+      break;
+    }
+    
+    const links = pageData.links;
+    if (links.length === 0) {
+      break;
+    }
+
+    allFetchedLinks = allFetchedLinks.concat(links);
+    totalProcessed += links.length;
+
+    links.forEach(link => {
+      const rowValues = [
+        link.id,
+        link.title || "",
+        link.url || "",
+        link.description || "",
+        link.tags ? link.tags.join(", ") : "",
+        link.star || "none",
+        link.created_at ? formatDate(link.created_at) : "",
+        link.updated_at ? formatDate(link.updated_at) : ""
+      ];
+
+      if (linkIdRowMap.hasOwnProperty(link.id)) {
+        const rowNum = linkIdRowMap[link.id];
+        sheet.getRange(rowNum, 1, 1, rowValues.length).setValues([rowValues]);
+        updatedLinksCount++;
+      } else {
+        sheet.appendRow(rowValues);
+        const newRowNum = sheet.getLastRow();
+        linkIdRowMap[link.id] = newRowNum;
+        newLinksCount++;
+      }
+    });
+
+    pageToken = pageData.next_page_token || "";
+  } while (pageToken !== "");
+
+  Logger.log("Sync complete. Total: " + totalProcessed + ". New: " + newLinksCount + ". Updated: " + updatedLinksCount);
+
+  if (allFetchedLinks.length > 0) {
+    writeRawArchive(folder, allFetchedLinks);
+  }
+
+  PropertiesService.getScriptProperties().setProperty("LAST_SYNC_TIME", executionStartTime);
+}
+
+function getBackupToken() {
+  return PropertiesService.getScriptProperties().getProperty("BACKUP_TOKEN");
+}
+
+function getApiUrl() {
+  return PropertiesService.getScriptProperties().getProperty("API_URL");
+}
+
+function fetchPage(token, since, pageToken) {
+  const apiUrl = getApiUrl();
+  let url = apiUrl + "?limit=" + PAGE_LIMIT;
+  if (since) {
+    url += "&since=" + encodeURIComponent(since);
+  }
+  if (pageToken) {
+    url += "&page_token=" + encodeURIComponent(pageToken);
+  }
+
+  const options = {
+    method: "get",
+    headers: {
+      "Authorization": "Bearer " + token,
+      "Accept": "application/json"
+    },
+    muteHttpExceptions: true
+  };
+  
+  try {
+    const response = UrlFetchApp.fetch(url, options);
+    const code = response.getResponseCode();
+    if (code !== 200) {
+      Logger.log("API error " + code + ": " + response.getContentText());
+      return null;
+    }
+    return JSON.parse(response.getContentText());
+  } catch (e) {
+    Logger.log("Fetch error: " + e.toString());
+    return null;
+  }
+}
+
+function getOrCreateFolder(name) {
+  const folders = DriveApp.getFoldersByName(name);
+  if (folders.hasNext()) {
+    return folders.next();
+  }
+  return DriveApp.createFolder(name);
+}
+
+function getOrCreateSheet(parentFolder) {
+  const files = parentFolder.getFilesByName(SPREADSHEET_NAME);
+  let ss;
+  
+  if (files.hasNext()) {
+    ss = SpreadsheetApp.open(files.next());
+  } else {
+    // Create new Google Sheet
+    ss = SpreadsheetApp.create(SPREADSHEET_NAME);
+    // Move it to our backup folder
+    const file = DriveApp.getFileById(ss.getId());
+    file.moveTo(parentFolder);
+  }
+  
+  const sheet = ss.getSheets()[0];
+  
+  if (sheet.getLastRow() === 0) {
+    const headers = ["Link ID", "Title", "URL", "Description", "Tags", "Star", "Saved Date", "Last Modified"];
+    sheet.appendRow(headers);
+    const headerRange = sheet.getRange(1, 1, 1, headers.length);
+    headerRange.setFontWeight("bold");
+    headerRange.setBackground("#f1f5f9");
+    headerRange.setFontColor("#0f172a");
+    sheet.setFrozenRows(1);
+    
+    for (let i = 1; i <= headers.length; i++) {
+      sheet.autoResizeColumn(i);
+    }
+  }
+  
+  return sheet;
+}
+
+function buildLinkIdMap(sheet) {
+  const lastRow = sheet.getLastRow();
+  const map = {};
+  if (lastRow < 2) return map;
+
+  const ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i][0];
+    if (id) {
+      map[id] = i + 2;
+    }
+  }
+  return map;
+}
+
+function writeRawArchive(parentFolder, links) {
+  const archivesFolders = parentFolder.getFoldersByName("raw_archives");
+  let archivesFolder;
+  if (archivesFolders.hasNext()) {
+    archivesFolder = archivesFolders.next();
+  } else {
+    archivesFolder = parentFolder.createFolder("raw_archives");
+  }
+  
+  const today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd-HHmmss");
+  const filename = "links_delta_" + today + ".json";
+  const blob = Utilities.newBlob(JSON.stringify(links, null, 2), MimeType.JSON, filename);
+  archivesFolder.createFile(blob);
+}
+
+function formatDate(isoString) {
+  if (!isoString) return "";
+  try {
+    const d = new Date(isoString);
+    return Utilities.formatDate(d, Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm:ss");
+  } catch (e) {
+    return isoString;
+  }
+}
+`;
+
 export default function App() {
   // Auth state
   const [user, setUser] = useState<User | null>(null);
@@ -206,6 +429,104 @@ export default function App() {
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [expandedLinkId, setExpandedLinkId] = useState<string | null>(null);
+
+  // Backup pull state
+  const [backupTokens, setBackupTokens] = useState<any[]>([]);
+  const [isLoadingBackupTokens, setIsLoadingBackupTokens] = useState(false);
+  const [isCreatingBackupToken, setIsCreatingBackupToken] = useState(false);
+  const [backupTokenError, setBackupTokenError] = useState<string | null>(null);
+  const [newTokenName, setNewTokenName] = useState('');
+  const [generatedToken, setGeneratedToken] = useState<string | null>(null);
+  const [generatedTokenName, setGeneratedTokenName] = useState('');
+  const [copiedToken, setCopiedToken] = useState(false);
+  const [showAppsScriptGuide, setShowAppsScriptGuide] = useState(false);
+  const [copiedScript, setCopiedScript] = useState(false);
+
+  const fetchBackupTokens = async () => {
+    if (!user) return;
+    setIsLoadingBackupTokens(true);
+    setBackupTokenError(null);
+    try {
+      const idToken = await user.getIdToken();
+      const resp = await fetch('/api/prefs/backup-tokens', {
+        headers: {
+          'Authorization': `Bearer ${idToken}`
+        }
+      });
+      if (!resp.ok) {
+        throw new Error('Failed to fetch backup tokens');
+      }
+      const data = await resp.json();
+      setBackupTokens(Array.isArray(data) ? data : []);
+    } catch (err: any) {
+      setBackupTokenError(err.message || 'Error loading backup tokens');
+    } finally {
+      setIsLoadingBackupTokens(false);
+    }
+  };
+
+  const handleCreateBackupToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    setIsCreatingBackupToken(true);
+    setBackupTokenError(null);
+    setGeneratedToken(null);
+    try {
+      const idToken = await user.getIdToken();
+      const resp = await fetch('/api/prefs/backup-tokens', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${idToken}`
+        },
+        body: JSON.stringify({ name: newTokenName.trim() || 'Google Apps Script Backup' })
+      });
+      if (!resp.ok) {
+        throw new Error('Failed to create backup token');
+      }
+      const data = await resp.json();
+      setGeneratedToken(data.token);
+      setGeneratedTokenName(data.name);
+      setNewTokenName('');
+      await fetchBackupTokens();
+    } catch (err: any) {
+      setBackupTokenError(err.message || 'Error creating backup token');
+    } finally {
+      setIsCreatingBackupToken(false);
+    }
+  };
+
+  const handleDeleteBackupToken = async (tokenId: string) => {
+    if (!user) return;
+    if (!confirm('Are you sure you want to revoke this backup token? Any script using it will fail to connect.')) {
+      return;
+    }
+    setBackupTokenError(null);
+    try {
+      const idToken = await user.getIdToken();
+      const resp = await fetch(`/api/prefs/backup-tokens?id=${tokenId}`, {
+        method: 'DELETE',
+        headers: {
+          'Authorization': `Bearer ${idToken}`
+        }
+      });
+      if (!resp.ok) {
+        throw new Error('Failed to revoke backup token');
+      }
+      await fetchBackupTokens();
+      if (generatedToken) {
+        setGeneratedToken(null);
+      }
+    } catch (err: any) {
+      setBackupTokenError(err.message || 'Error revoking backup token');
+    }
+  };
+
+  useEffect(() => {
+    if (user && activeTab === 'prefs') {
+      fetchBackupTokens();
+    }
+  }, [user, activeTab]);
 
   // Prefill edit form when editingLink changes
   useEffect(() => {
@@ -1177,6 +1498,204 @@ export default function App() {
                 <div className="flex items-center justify-between text-xs pt-2 border-t border-slate-100">
                   <span className="text-slate-400 font-medium">Local Index Cache</span>
                   <span className="text-slate-700 font-bold uppercase tracking-wider">IndexedDB Persisted</span>
+                </div>
+              </div>
+
+              {/* Google Drive Backups Section */}
+              <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs space-y-5">
+                <h4 className="font-black text-slate-800 text-sm uppercase tracking-wider flex items-center gap-2">
+                  <Key size={18} className="text-indigo-600" />
+                  Google Drive Pull Backups
+                </h4>
+
+                <p className="text-slate-500 text-xs leading-relaxed font-medium">
+                  Automate backups directly into your personal Google Drive and Google Sheets.
+                  By using a pull-based strategy, LinkVault never requests or stores your high-privilege Google credentials. 
+                  Everything is processed securely within your own Google account using Google Apps Script.
+                </p>
+
+                {/* Token Generator Form */}
+                <form onSubmit={handleCreateBackupToken} className="space-y-3 pt-2">
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">
+                      Token Name / Description
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        placeholder="e.g. My Sheets Backup Script"
+                        value={newTokenName}
+                        onChange={(e) => setNewTokenName(e.target.value)}
+                        className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs font-semibold text-slate-700 placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all"
+                      />
+                      <button
+                        type="submit"
+                        disabled={isCreatingBackupToken}
+                        className="bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold px-5 rounded-xl transition-all active:scale-[0.98] disabled:opacity-50 text-xs uppercase tracking-widest flex items-center justify-center shrink-0"
+                      >
+                        {isCreatingBackupToken ? (
+                          <Loader2 size={16} className="animate-spin" />
+                        ) : (
+                          'Generate Token'
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </form>
+
+                {/* Error Banner */}
+                {backupTokenError && (
+                  <div className="bg-rose-50 border border-rose-100 rounded-xl p-3 text-rose-600 text-xs font-semibold">
+                    {backupTokenError}
+                  </div>
+                )}
+
+                {/* Display Newly Generated Token */}
+                {generatedToken && (
+                  <motion.div 
+                    initial={{ opacity: 0, scale: 0.95 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    className="bg-indigo-50/50 border border-indigo-100 rounded-xl p-4 space-y-3"
+                  >
+                    <div>
+                      <p className="text-[10px] font-bold text-indigo-700 uppercase tracking-wider mb-1">
+                        Token Created: {generatedTokenName}
+                      </p>
+                      <p className="text-slate-500 text-[10px] leading-relaxed">
+                        Copy this token now. <b>It will not be displayed again</b> for security.
+                      </p>
+                    </div>
+                    <div className="flex gap-2">
+                      <div className="flex-1 bg-slate-900 text-slate-200 font-mono text-[11px] p-3 rounded-lg select-all break-all border border-slate-800">
+                        {generatedToken}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(generatedToken);
+                          setCopiedToken(true);
+                          setTimeout(() => setCopiedToken(false), 2000);
+                        }}
+                        className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-extrabold px-3 rounded-xl transition-colors flex items-center justify-center shrink-0"
+                        title="Copy token"
+                      >
+                        {copiedToken ? <CheckCircle size={16} className="text-emerald-500" /> : <Copy size={16} />}
+                      </button>
+                    </div>
+                  </motion.div>
+                )}
+
+                {/* Tokens List */}
+                <div className="space-y-2 pt-2">
+                  <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                    Active Personal Access Tokens
+                  </label>
+                  
+                  {isLoadingBackupTokens ? (
+                    <div className="flex items-center justify-center py-4 text-slate-400 text-xs">
+                      <Loader2 size={16} className="animate-spin mr-2" />
+                      <span>Loading tokens...</span>
+                    </div>
+                  ) : (backupTokens || []).length > 0 ? (
+                    <div className="space-y-2">
+                      {(backupTokens || []).map((tok) => (
+                        <div 
+                          key={tok.id} 
+                          className="bg-slate-50 border border-slate-200/60 rounded-xl p-3 flex items-center justify-between"
+                        >
+                          <div className="min-w-0 flex-1 pr-3">
+                            <p className="text-xs font-bold text-slate-700 truncate">{tok.name}</p>
+                            <p className="text-[10px] font-medium text-slate-400 mt-1">
+                              Created: {new Date(tok.created_at).toLocaleDateString()} &bull; Last Used: {tok.last_used_at ? new Date(tok.last_used_at).toLocaleDateString() : 'Never'}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteBackupToken(tok.id)}
+                            className="p-1.5 text-slate-400 hover:text-rose-500 hover:bg-rose-50 rounded-lg transition-colors shrink-0"
+                            title="Revoke Token"
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-slate-400 text-xs font-medium italic py-2">
+                      No active backup tokens. Generate one above to get started.
+                    </p>
+                  )}
+                </div>
+
+                {/* Setup Guide Button */}
+                <div className="pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => setShowAppsScriptGuide(!showAppsScriptGuide)}
+                    className="w-full flex items-center justify-between text-left text-xs font-bold text-indigo-600 hover:text-indigo-700 py-1"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <HelpCircle size={15} />
+                      Setup Guide & Google Apps Script Code
+                    </span>
+                    {showAppsScriptGuide ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                  </button>
+
+                  <AnimatePresence>
+                    {showAppsScriptGuide && (
+                      <motion.div
+                        initial={{ opacity: 0, height: 0 }}
+                        animate={{ opacity: 1, height: 'auto' }}
+                        exit={{ opacity: 0, height: 0 }}
+                        className="overflow-hidden space-y-4 pt-3 text-xs text-slate-600 leading-relaxed font-medium"
+                      >
+                        <ol className="list-decimal list-inside space-y-2 text-slate-600">
+                          <li>Create a new <b>Google Sheet</b> on your personal Google Drive.</li>
+                          <li>Open the sheet, go to <b>Extensions &gt; Apps Script</b> in the top menu.</li>
+                          <li>Delete any existing code in the script editor and paste the template code below.</li>
+                          <li>Click the <b>Project Settings</b> (gear icon) on the left sidebar.</li>
+                          <li>Under <b>Script Properties</b>, add the following properties:
+                            <ul className="list-disc list-inside ml-4 mt-1.5 space-y-1">
+                              <li>Name: <code className="bg-slate-100 px-1.5 py-0.5 rounded text-indigo-700 font-semibold font-mono">BACKUP_TOKEN</code>, Value: <code className="text-slate-500 italic">[Your generated token from above]</code></li>
+                              <li>Name: <code className="bg-slate-100 px-1.5 py-0.5 rounded text-indigo-700 font-semibold font-mono">API_URL</code>, Value: <code className="bg-slate-100 px-1.5 py-0.5 rounded text-slate-700 font-mono">{window.location.origin}/api/backup</code></li>
+                            </ul>
+                          </li>
+                          <li>Save the script and select <code className="bg-slate-100 px-1 rounded font-semibold font-mono">runLinkVaultBackup</code> from the run menu. Click <b>Run</b>. Approve permissions when prompted.</li>
+                          <li>To automate, click the <b>Triggers</b> (clock icon) on the left sidebar and set a trigger to run <code className="bg-slate-100 px-1 rounded font-semibold font-mono">runLinkVaultBackup</code> daily.</li>
+                        </ol>
+
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Apps Script Code Template</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard.writeText(getAppsScriptTemplate(window.location.origin));
+                                setCopiedScript(true);
+                                setTimeout(() => setCopiedScript(false), 2000);
+                              }}
+                              className="text-[10px] font-bold text-indigo-600 hover:text-indigo-700 flex items-center gap-1 cursor-pointer"
+                            >
+                              {copiedScript ? (
+                                <>
+                                  <Check size={12} />
+                                  Copied!
+                                </>
+                              ) : (
+                                <>
+                                  <Copy size={12} />
+                                  Copy Template
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <div className="bg-slate-900 text-slate-200 font-mono text-[10px] p-4 rounded-xl max-h-64 overflow-y-auto border border-slate-800 whitespace-pre-wrap select-all">
+                            {getAppsScriptTemplate(window.location.origin)}
+                          </div>
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
                 </div>
               </div>
 

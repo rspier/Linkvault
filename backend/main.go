@@ -2,6 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,15 +15,232 @@ import (
 	"strings"
 	"time"
 
+	"cloud.google.com/go/firestore"
 	firebase "firebase.google.com/go/v4"
+	"google.golang.org/api/iterator"
 	"google.golang.org/genai"
 )
 
 var firebaseApp *firebase.App
+var dbInstance Database
+var verifyTokenFunc = verifyToken
+
+type BackupTokenInfo struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
+}
+
+type LinkInfo struct {
+	ID          string   `json:"id"`
+	URL         string   `json:"url"`
+	Title       string   `json:"title"`
+	Description string   `json:"description"`
+	Tags        []string `json:"tags"`
+	Star        string   `json:"star"`
+	CreatedAt   string   `json:"created_at"`
+	UpdatedAt   string   `json:"updated_at,omitempty"`
+}
+
+type Database interface {
+	GetLinks(ctx context.Context, uid string, since *time.Time, limit int, pageToken string) ([]LinkInfo, string, error)
+	SaveBackupToken(ctx context.Context, uid, tokenId, name, hash string) error
+	ListBackupTokens(ctx context.Context, uid string) ([]BackupTokenInfo, error)
+	DeleteBackupToken(ctx context.Context, uid, tokenId string) error
+	ValidateToken(ctx context.Context, token string) (string, string, error)
+	UpdateTokenLastUsed(ctx context.Context, uid, tokenId string, t time.Time) error
+}
+
+type FirestoreDB struct {
+	Client *firestore.Client
+}
+
+func (db *FirestoreDB) GetLinks(ctx context.Context, uid string, since *time.Time, limit int, pageToken string) ([]LinkInfo, string, error) {
+	q := db.Client.Collection("users").Doc(uid).Collection("links").
+		OrderBy("created_at", firestore.Asc).
+		OrderBy(firestore.DocumentID, firestore.Asc)
+
+	if since != nil {
+		sinceStr := since.Format(time.RFC3339)
+		q = q.Where("created_at", ">=", sinceStr)
+	}
+
+	if pageToken != "" {
+		decodedBytes, err := base64.StdEncoding.DecodeString(pageToken)
+		if err != nil {
+			return nil, "", fmt.Errorf("invalid page token: %v", err)
+		}
+		var cursor struct {
+			LastCreatedAt string `json:"last_created_at"`
+			LastDocID     string `json:"last_doc_id"`
+		}
+		if err := json.Unmarshal(decodedBytes, &cursor); err != nil {
+			return nil, "", fmt.Errorf("invalid page token format: %v", err)
+		}
+		q = q.StartAfter(cursor.LastCreatedAt, cursor.LastDocID)
+	}
+
+	q = q.Limit(limit)
+
+	iter := q.Documents(ctx)
+	defer iter.Stop()
+
+	var links []LinkInfo
+	var lastCreatedAt string
+	var lastDocID string
+
+	for {
+		doc, err := iter.Next()
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			return nil, "", err
+		}
+
+		var data struct {
+			URL         string   `firestore:"url"`
+			Title       string   `firestore:"title"`
+			Description string   `firestore:"description"`
+			Tags        []string `firestore:"tags"`
+			Star        string   `firestore:"star"`
+			CreatedAt   string   `firestore:"created_at"`
+			UpdatedAt   string   `firestore:"updated_at"`
+		}
+		if err := doc.DataTo(&data); err != nil {
+			return nil, "", err
+		}
+
+		links = append(links, LinkInfo{
+			ID:          doc.Ref.ID,
+			URL:         data.URL,
+			Title:       data.Title,
+			Description: data.Description,
+			Tags:        data.Tags,
+			Star:        data.Star,
+			CreatedAt:   data.CreatedAt,
+			UpdatedAt:   data.UpdatedAt,
+		})
+
+		lastCreatedAt = data.CreatedAt
+		lastDocID = doc.Ref.ID
+	}
+
+	nextPageToken := ""
+	if len(links) == limit {
+		cursor := struct {
+			LastCreatedAt string `json:"last_created_at"`
+			LastDocID     string `json:"last_doc_id"`
+		}{
+			LastCreatedAt: lastCreatedAt,
+			LastDocID:     lastDocID,
+		}
+		cursorBytes, err := json.Marshal(cursor)
+		if err == nil {
+			nextPageToken = base64.StdEncoding.EncodeToString(cursorBytes)
+		}
+	}
+
+	return links, nextPageToken, nil
+}
+
+func (db *FirestoreDB) ValidateToken(ctx context.Context, token string) (string, string, error) {
+	if !strings.HasPrefix(token, "lv_pat_") {
+		return "", "", fmt.Errorf("invalid token prefix")
+	}
+
+	trimmed := strings.TrimPrefix(token, "lv_pat_")
+	parts := strings.Split(trimmed, ".")
+	if len(parts) < 3 {
+		return "", "", fmt.Errorf("invalid token format")
+	}
+	// parts: [encodedUid, tokenId, randomHex]
+	encodedUid := parts[0]
+	tokenId := parts[1]
+
+	uidBytes, err := base64.RawURLEncoding.DecodeString(encodedUid)
+	if err != nil {
+		return "", "", fmt.Errorf("invalid encoded uid: %v", err)
+	}
+	uid := string(uidBytes)
+
+	doc, err := db.Client.Collection("users").Doc(uid).Collection("backup_tokens").Doc(tokenId).Get(ctx)
+	if err != nil {
+		return "", "", err
+	}
+
+	var data struct {
+		TokenHash string `firestore:"token_hash"`
+	}
+	if err := doc.DataTo(&data); err != nil {
+		return "", "", err
+	}
+
+	expectedHash := hashToken(token)
+	if data.TokenHash != expectedHash {
+		return "", "", fmt.Errorf("invalid token hash")
+	}
+
+	return uid, tokenId, nil
+}
+
+func (db *FirestoreDB) SaveBackupToken(ctx context.Context, uid, tokenId, name, hash string) error {
+	_, err := db.Client.Collection("users").Doc(uid).Collection("backup_tokens").Doc(tokenId).Set(ctx, map[string]interface{}{
+		"name":       name,
+		"token_hash": hash,
+		"created_at": time.Now(),
+	})
+	return err
+}
+
+func (db *FirestoreDB) ListBackupTokens(ctx context.Context, uid string) ([]BackupTokenInfo, error) {
+	iter := db.Client.Collection("users").Doc(uid).Collection("backup_tokens").Documents(ctx)
+	defer iter.Stop()
+
+	var tokens []BackupTokenInfo
+	for {
+		doc, err := iter.Next()
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+
+		var data struct {
+			Name       string     `firestore:"name"`
+			CreatedAt  time.Time  `firestore:"created_at"`
+			LastUsedAt *time.Time `firestore:"last_used_at"`
+		}
+		if err := doc.DataTo(&data); err != nil {
+			return nil, err
+		}
+
+		tokens = append(tokens, BackupTokenInfo{
+			ID:         doc.Ref.ID,
+			Name:       data.Name,
+			CreatedAt:  data.CreatedAt,
+			LastUsedAt: data.LastUsedAt,
+		})
+	}
+	return tokens, nil
+}
+
+func (db *FirestoreDB) DeleteBackupToken(ctx context.Context, uid, tokenId string) error {
+	_, err := db.Client.Collection("users").Doc(uid).Collection("backup_tokens").Doc(tokenId).Delete(ctx)
+	return err
+}
+
+func (db *FirestoreDB) UpdateTokenLastUsed(ctx context.Context, uid, tokenId string, t time.Time) error {
+	_, err := db.Client.Collection("users").Doc(uid).Collection("backup_tokens").Doc(tokenId).Update(ctx, []firestore.Update{
+		{Path: "last_used_at", Value: t},
+	})
+	return err
+}
 
 func initFirebase() {
 	ctx := context.Background()
-	// Read Firebase Project ID from the environment (fallback to config)
 	projectID := os.Getenv("VITE_FIREBASE_PROJECT_ID")
 	if projectID == "" {
 		projectID = os.Getenv("FIREBASE_PROJECT_ID")
@@ -38,6 +259,12 @@ func initFirebase() {
 	if err != nil {
 		log.Fatalf("Error initializing Firebase App: %v", err)
 	}
+
+	firestoreClient, err := firebaseApp.Firestore(ctx)
+	if err != nil {
+		log.Fatalf("Error initializing Firestore Client: %v", err)
+	}
+	dbInstance = &FirestoreDB{Client: firestoreClient}
 }
 
 func verifyToken(ctx context.Context, authHeader string) (string, error) {
@@ -364,10 +591,200 @@ func main() {
 	}
 
 	http.HandleFunc("/api/links", analyzeLinkHandler)
+	http.HandleFunc("/api/backup", backupHandler)
+	http.HandleFunc("/api/prefs/backup-tokens", backupTokensHandler)
 
 	log.Printf("Go server starting on port %s...", port)
 	if err := http.ListenAndServe(":"+port, nil); err != nil {
 		log.Fatalf("Failed to start Go server: %v", err)
+	}
+}
+
+func hashToken(token string) string {
+	h := sha256.New()
+	h.Write([]byte(token))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func generateUUID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+func generateRandomHex(length int) string {
+	b := make([]byte, length)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func backupTokensHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+
+	if r.Method == "OPTIONS" {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	ctx := r.Context()
+	authHeader := r.Header.Get("Authorization")
+	uid, err := verifyTokenFunc(ctx, authHeader)
+	if err != nil {
+		log.Printf("Authentication failed: %v", err)
+		http.Error(w, fmt.Sprintf("Unauthorized: %v", err), http.StatusUnauthorized)
+		return
+	}
+
+	switch r.Method {
+	case "GET":
+		tokens, err := dbInstance.ListBackupTokens(ctx, uid)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("Failed to list tokens: %v", err), http.StatusInternalServerError)
+			return
+		}
+		if tokens == nil {
+			tokens = []BackupTokenInfo{}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(tokens)
+
+	case "POST":
+		var body struct {
+			Name string `json:"name"`
+		}
+		// If body is empty, we handle default name
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&body)
+		}
+		if strings.TrimSpace(body.Name) == "" {
+			body.Name = "Google Apps Script Backup"
+		}
+
+		tokenId := generateUUID()
+		encodedUid := base64.RawURLEncoding.EncodeToString([]byte(uid))
+		rawToken := fmt.Sprintf("lv_pat_%s.%s.%s", encodedUid, tokenId, generateRandomHex(16))
+		hash := hashToken(rawToken)
+
+		err := dbInstance.SaveBackupToken(ctx, uid, tokenId, body.Name, hash)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("Failed to save token: %v", err), http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{
+			"id":    tokenId,
+			"name":  body.Name,
+			"token": rawToken,
+		})
+
+	case "DELETE":
+		tokenId := r.URL.Query().Get("id")
+		if tokenId == "" {
+			http.Error(w, "Query parameter 'id' is required", http.StatusBadRequest)
+			return
+		}
+
+		err := dbInstance.DeleteBackupToken(ctx, uid, tokenId)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("Failed to delete token: %v", err), http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"status": "success"})
+
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func backupHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+
+	if r.Method == "OPTIONS" {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	if r.Method != "GET" {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	ctx := r.Context()
+	authHeader := r.Header.Get("Authorization")
+	if authHeader == "" {
+		http.Error(w, "Unauthorized: Authorization header missing", http.StatusUnauthorized)
+		return
+	}
+
+	parts := strings.Split(authHeader, " ")
+	if len(parts) != 2 || strings.ToLower(parts[0]) != "bearer" {
+		http.Error(w, "Unauthorized: Invalid authorization format", http.StatusUnauthorized)
+		return
+	}
+
+	token := parts[1]
+	uid, tokenId, err := dbInstance.ValidateToken(ctx, token)
+	if err != nil {
+		log.Printf("Token validation failed: %v", err)
+		http.Error(w, "Unauthorized: Invalid backup token", http.StatusUnauthorized)
+		return
+	}
+
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = dbInstance.UpdateTokenLastUsed(bgCtx, uid, tokenId, time.Now())
+	}()
+
+	limit := 100
+	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
+		var l int
+		if _, err := fmt.Sscanf(limitStr, "%d", &l); err == nil && l > 0 {
+			limit = l
+			if limit > 200 {
+				limit = 200
+			}
+		}
+	}
+
+	var sinceTime *time.Time
+	if sinceStr := r.URL.Query().Get("since"); sinceStr != "" {
+		t, err := time.Parse(time.RFC3339, sinceStr)
+		if err == nil {
+			sinceTime = &t
+		} else {
+			http.Error(w, "Invalid 'since' timestamp format (expected RFC3339)", http.StatusBadRequest)
+			return
+		}
+	}
+
+	pageToken := r.URL.Query().Get("page_token")
+
+	links, nextPageToken, err := dbInstance.GetLinks(ctx, uid, sinceTime, limit, pageToken)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Database query failed: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	if links == nil {
+		links = []LinkInfo{}
+	}
+
+	resp := map[string]interface{}{
+		"links":           links,
+		"next_page_token": nextPageToken,
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(resp); err != nil {
+		log.Printf("Failed to write backup response: %v", err)
 	}
 }
 
