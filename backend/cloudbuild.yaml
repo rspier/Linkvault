@@ -21,7 +21,6 @@ steps:
       - |
         apk add --no-cache git
         export GOPATH=/workspace/.go-cache
-        export GOCACHE=/workspace/.go-cache/go-build
         CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o main .
 
   # 3. Compress and upload updated Go cache back to GCS
