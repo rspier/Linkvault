@@ -8,6 +8,7 @@ export interface Link {
   updated_at?: string;
   star?: string;
   notes?: string;
+  favicon?: string;
 }
 
 export interface LinkAnalysis {

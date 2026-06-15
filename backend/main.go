@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -42,6 +43,7 @@ type LinkInfo struct {
 	Notes       string   `json:"notes,omitempty"`
 	CreatedAt   string   `json:"created_at"`
 	UpdatedAt   string   `json:"updated_at,omitempty"`
+	Favicon     string   `json:"favicon,omitempty"`
 }
 
 type Database interface {
@@ -305,6 +307,7 @@ type AnalyzeResponse struct {
 	Description string   `json:"description"`
 	Tags        []string `json:"tags"`
 	CreatedAt   string   `json:"created_at"`
+	Favicon     string   `json:"favicon,omitempty"`
 }
 
 func fetchPageMetadata(ctx context.Context, targetURL string) (string, error) {
@@ -524,9 +527,11 @@ func analyzeLinkHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var pageContext string
 	if !resolvedByOEmbed {
 		// Try to fetch target webpage context
-		pageContext, err := fetchPageMetadata(ctx, req.URL)
+		var err error
+		pageContext, err = fetchPageMetadata(ctx, req.URL)
 		if err != nil {
 			log.Printf("Warning: Failed to fetch metadata for URL %s: %v. Falling back to URL-only analysis.", req.URL, err)
 			prompt = fmt.Sprintf("Analyze this URL and provide metadata (including a summary description of 2-4 sentences) for a link-saving app.\nURL: %s", req.URL)
@@ -571,12 +576,30 @@ func analyzeLinkHandler(w http.ResponseWriter, r *http.Request) {
 		aiResult.Tags = []string{}
 	}
 
+	// Fetch Favicon
+	var faviconURL string
+	if isYouTubeURL(req.URL) {
+		faviconURL = "https://www.youtube.com/favicon.ico"
+	} else if !resolvedByOEmbed && pageContext != "" {
+		faviconURL = extractFaviconURL(req.URL, pageContext)
+	} else {
+		if u, err := url.Parse(req.URL); err == nil {
+			faviconURL = fmt.Sprintf("%s://%s/favicon.ico", u.Scheme, u.Host)
+		}
+	}
+
+	var faviconBase64 string
+	if faviconURL != "" {
+		faviconBase64 = fetchFaviconAsBase64(ctx, faviconURL)
+	}
+
 	resp := AnalyzeResponse{
 		URL:         req.URL,
 		Title:       aiResult.Title,
 		Description: aiResult.Description,
 		Tags:        aiResult.Tags,
 		CreatedAt:   time.Now().Format(time.RFC3339),
+		Favicon:     faviconBase64,
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -833,5 +856,127 @@ func fetchYouTubeOEmbed(ctx context.Context, targetURL string) (*OEmbedResponse,
 	}
 
 	return &oResp, nil
+}
+
+func extractFaviconURL(pageURLStr string, html string) string {
+	parsedURL, err := url.Parse(pageURLStr)
+	if err != nil {
+		return ""
+	}
+
+	lowerHTML := strings.ToLower(html)
+	idx := 0
+	var candidates []string
+
+	for {
+		start := strings.Index(lowerHTML[idx:], "<link")
+		if start == -1 {
+			break
+		}
+		startPos := idx + start
+		end := strings.Index(html[startPos:], ">")
+		if end == -1 {
+			break
+		}
+		endPos := startPos + end + 1
+		linkTag := html[startPos:endPos]
+		idx = endPos
+
+		lowerTag := strings.ToLower(linkTag)
+		if strings.Contains(lowerTag, "rel=") && strings.Contains(lowerTag, "icon") {
+			hrefVal := extractAttributeValue(linkTag, "href")
+			if hrefVal != "" {
+				candidates = append(candidates, hrefVal)
+			}
+		}
+	}
+
+	for _, cand := range candidates {
+		resolved, err := parsedURL.Parse(cand)
+		if err == nil {
+			return resolved.String()
+		}
+	}
+
+	fallbackURL := fmt.Sprintf("%s://%s/favicon.ico", parsedURL.Scheme, parsedURL.Host)
+	return fallbackURL
+}
+
+func extractAttributeValue(tag, attrName string) string {
+	lowerTag := strings.ToLower(tag)
+	attrPattern := attrName + "="
+	pos := strings.Index(lowerTag, attrPattern)
+	if pos == -1 {
+		return ""
+	}
+
+	startVal := pos + len(attrPattern)
+	if startVal >= len(tag) {
+		return ""
+	}
+
+	quote := tag[startVal]
+	if quote == '"' || quote == '\'' {
+		endQuote := strings.IndexByte(tag[startVal+1:], quote)
+		if endQuote != -1 {
+			return tag[startVal+1 : startVal+1+endQuote]
+		}
+	} else {
+		endVal := strings.IndexAny(tag[startVal:], " >")
+		if endVal != -1 {
+			return tag[startVal : startVal+endVal]
+		}
+		return tag[startVal:]
+	}
+	return ""
+}
+
+func fetchFaviconAsBase64(ctx context.Context, faviconURL string) string {
+	if faviconURL == "" {
+		return ""
+	}
+
+	client := &http.Client{
+		Timeout: 2 * time.Second,
+	}
+
+	req, err := http.NewRequestWithContext(ctx, "GET", faviconURL, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+	req.Header.Set("Accept", "image/*,*/*")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+
+	contentType := resp.Header.Get("Content-Type")
+	if contentType == "" || !strings.HasPrefix(contentType, "image/") {
+		if strings.HasSuffix(strings.ToLower(faviconURL), ".ico") {
+			contentType = "image/x-icon"
+		} else if strings.HasSuffix(strings.ToLower(faviconURL), ".png") {
+			contentType = "image/png"
+		} else if strings.HasSuffix(strings.ToLower(faviconURL), ".svg") {
+			contentType = "image/svg+xml"
+		} else {
+			contentType = "image/x-icon"
+		}
+	}
+
+	limitReader := io.LimitReader(resp.Body, 50*1024)
+	imgBytes, err := io.ReadAll(limitReader)
+	if err != nil || len(imgBytes) == 0 {
+		return ""
+	}
+
+	encoded := base64.StdEncoding.EncodeToString(imgBytes)
+	return fmt.Sprintf("data:%s;base64,%s", contentType, encoded)
 }
 
