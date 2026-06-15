@@ -1,6 +1,7 @@
 steps:
   # 1. Restore Go cache from GCS if it exists
-  - name: 'gcr.io/cloud-builders/gsutil'
+  - id: restore-go-cache
+    name: 'gcr.io/cloud-builders/gsutil'
     entrypoint: 'bash'
     args:
       - '-c'
@@ -12,7 +13,8 @@ steps:
         fi
 
   # 2. Compile Go binary using Go builder container (saving cache to /workspace/.go-cache)
-  - name: 'golang:1.25-alpine'
+  - id: build
+    name: 'golang:1.25-alpine'
     entrypoint: 'sh'
     args:
       - '-c'
@@ -23,7 +25,8 @@ steps:
         CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o main .
 
   # 3. Compress and upload updated Go cache back to GCS
-  - name: 'gcr.io/cloud-builders/gsutil'
+  - id: upload-go-cache
+    name: 'gcr.io/cloud-builders/gsutil'
     entrypoint: 'bash'
     args:
       - '-c'
@@ -32,7 +35,8 @@ steps:
         gsutil cp go-cache.tar.gz gs://${PROJECT_ID}-build-cache/go-cache.tar.gz
 
   # 4. Build the final execution image using the production Dockerfile
-  - name: 'gcr.io/cloud-builders/docker'
+  - id: build-image
+    name: 'gcr.io/cloud-builders/docker'
     args:
       - 'build'
       - '-t'
@@ -42,7 +46,8 @@ steps:
       - '.'
 
   # 5. Push the image to Artifact Registry
-  - name: 'gcr.io/cloud-builders/docker'
+  - id: push-image
+    name: 'gcr.io/cloud-builders/docker'
     args:
       - 'push'
       - 'us-west1-docker.pkg.dev/${PROJECT_ID}/linkvault/backend:latest'
