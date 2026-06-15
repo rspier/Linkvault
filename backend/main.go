@@ -54,6 +54,7 @@ type Database interface {
 	ValidateToken(ctx context.Context, token string) (string, string, error)
 	UpdateTokenLastUsed(ctx context.Context, uid, tokenId string, t time.Time) error
 	SaveLink(ctx context.Context, uid string, link LinkInfo) error
+	LinkExists(ctx context.Context, uid, url string) (bool, error)
 }
 
 type FirestoreDB struct {
@@ -151,22 +152,32 @@ func (db *FirestoreDB) GetLinks(ctx context.Context, uid string, since *time.Tim
 	return links, nextPageToken, nil
 }
 
-func (db *FirestoreDB) SaveLink(ctx context.Context, uid string, link LinkInfo) error {
-	// Query to check if URL already exists for this user
+func (db *FirestoreDB) LinkExists(ctx context.Context, uid, url string) (bool, error) {
 	iter := db.Client.Collection("users").Doc(uid).Collection("links").
-		Where("url", "==", link.URL).
+		Where("url", "==", url).
 		Limit(1).
 		Documents(ctx)
 	defer iter.Stop()
 
 	if _, err := iter.Next(); err != iterator.Done {
 		if err == nil {
-			return fmt.Errorf("URL is already saved in your vault")
+			return true, nil
 		}
+		return false, err
+	}
+	return false, nil
+}
+
+func (db *FirestoreDB) SaveLink(ctx context.Context, uid string, link LinkInfo) error {
+	exists, err := db.LinkExists(ctx, uid, link.URL)
+	if err != nil {
 		return err
 	}
+	if exists {
+		return fmt.Errorf("URL is already saved in your vault")
+	}
 
-	_, _, err := db.Client.Collection("users").Doc(uid).Collection("links").Add(ctx, map[string]interface{}{
+	_, _, err = db.Client.Collection("users").Doc(uid).Collection("links").Add(ctx, map[string]interface{}{
 		"url":         link.URL,
 		"title":       link.Title,
 		"description": link.Description,
@@ -534,6 +545,19 @@ func analyzeLinkHandler(w http.ResponseWriter, r *http.Request) {
 
 	if req.URL == "" {
 		http.Error(w, "Field 'url' is required", http.StatusBadRequest)
+		return
+	}
+
+	// Early duplicate check to prevent unnecessary page scraping and Gemini API calls
+	exists, err := dbInstance.LinkExists(ctx, uid, req.URL)
+	if err != nil {
+		log.Printf("Error checking link existence: %v", err)
+		http.Error(w, "Internal database error", http.StatusInternalServerError)
+		return
+	}
+	if exists {
+		log.Printf("Aborting analyze: Link already exists in vault for user: %s", uid)
+		http.Error(w, "URL is already saved in your vault", http.StatusConflict)
 		return
 	}
 
