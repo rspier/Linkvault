@@ -53,7 +53,7 @@ type Database interface {
 	DeleteBackupToken(ctx context.Context, uid, tokenId string) error
 	ValidateToken(ctx context.Context, token string) (string, string, error)
 	UpdateTokenLastUsed(ctx context.Context, uid, tokenId string, t time.Time) error
-	SaveLink(ctx context.Context, uid string, link LinkInfo) error
+	SaveLink(ctx context.Context, uid string, link LinkInfo, checkDuplicate bool) error
 	LinkExists(ctx context.Context, uid, url string) (bool, error)
 }
 
@@ -168,16 +168,18 @@ func (db *FirestoreDB) LinkExists(ctx context.Context, uid, url string) (bool, e
 	return false, nil
 }
 
-func (db *FirestoreDB) SaveLink(ctx context.Context, uid string, link LinkInfo) error {
-	exists, err := db.LinkExists(ctx, uid, link.URL)
-	if err != nil {
-		return err
-	}
-	if exists {
-		return fmt.Errorf("URL is already saved in your vault")
+func (db *FirestoreDB) SaveLink(ctx context.Context, uid string, link LinkInfo, checkDuplicate bool) error {
+	if checkDuplicate {
+		exists, err := db.LinkExists(ctx, uid, link.URL)
+		if err != nil {
+			return err
+		}
+		if exists {
+			return fmt.Errorf("URL is already saved in your vault")
+		}
 	}
 
-	_, _, err = db.Client.Collection("users").Doc(uid).Collection("links").Add(ctx, map[string]interface{}{
+	_, _, err := db.Client.Collection("users").Doc(uid).Collection("links").Add(ctx, map[string]interface{}{
 		"url":         link.URL,
 		"title":       link.Title,
 		"description": link.Description,
@@ -709,7 +711,7 @@ func analyzeLinkHandler(w http.ResponseWriter, r *http.Request) {
 			Notes:       req.Notes,
 			CreatedAt:   resp.CreatedAt,
 			Favicon:     resp.Favicon,
-		})
+		}, false)
 		if err != nil {
 			log.Printf("Failed to save link to Firestore via PAT: %v", err)
 			http.Error(w, fmt.Sprintf("Failed to save link: %v", err), http.StatusInternalServerError)
