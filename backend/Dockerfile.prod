@@ -1,0 +1,6 @@
+FROM alpine:3.19
+RUN apk --no-cache add ca-certificates
+WORKDIR /
+COPY main /main
+EXPOSE 8080
+ENTRYPOINT ["/main"]

@@ -1,23 +1,48 @@
 steps:
-  # 1. Setup Buildx builder using the docker-container driver to support registry caching
-  - name: 'gcr.io/cloud-builders/docker'
+  # 1. Restore Go cache from GCS if it exists
+  - name: 'gcr.io/cloud-builders/gsutil'
     entrypoint: 'bash'
     args:
       - '-c'
       - |
-        docker buildx create --name mybuilder --driver docker-container --use
-        docker buildx inspect --bootstrap
+        gsutil mb -l us-west1 gs://${PROJECT_ID}-build-cache || true
+        gsutil cp gs://${PROJECT_ID}-build-cache/go-cache.tar.gz go-cache.tar.gz || true
+        if [ -f go-cache.tar.gz ]; then
+          tar -xzf go-cache.tar.gz
+        fi
 
-  # 2. Build and push the backend container using buildx remote registry caching (mode=max for all stages)
-  - name: 'gcr.io/cloud-builders/docker'
+  # 2. Compile Go binary using Go builder container (saving cache to /workspace/.go-cache)
+  - name: 'golang:1.25-alpine'
+    entrypoint: 'sh'
+    args:
+      - '-c'
+      - |
+        apk add --no-cache git
+        export GOPATH=/workspace/.go-cache
+        export GOCACHE=/workspace/.go-cache/go-build
+        CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o main .
+
+  # 3. Compress and upload updated Go cache back to GCS
+  - name: 'gcr.io/cloud-builders/gsutil'
     entrypoint: 'bash'
     args:
       - '-c'
       - |
-        docker buildx build \
-          --builder mybuilder \
-          --push \
-          -t us-west1-docker.pkg.dev/${PROJECT_ID}/linkvault/backend:latest \
-          --cache-from type=registry,ref=us-west1-docker.pkg.dev/${PROJECT_ID}/linkvault/backend:buildcache \
-          --cache-to type=registry,ref=us-west1-docker.pkg.dev/${PROJECT_ID}/linkvault/backend:buildcache,mode=max \
-          .
+        tar -czf go-cache.tar.gz .go-cache
+        gsutil cp go-cache.tar.gz gs://${PROJECT_ID}-build-cache/go-cache.tar.gz
+
+  # 4. Build the final execution image using the production Dockerfile
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'build'
+      - '-t'
+      - 'us-west1-docker.pkg.dev/${PROJECT_ID}/linkvault/backend:latest'
+      - '-f'
+      - 'Dockerfile.prod'
+      - '.'
+
+  # 5. Push the image to Artifact Registry
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'push'
+      - 'us-west1-docker.pkg.dev/${PROJECT_ID}/linkvault/backend:latest'
