@@ -53,6 +53,7 @@ type Database interface {
 	DeleteBackupToken(ctx context.Context, uid, tokenId string) error
 	ValidateToken(ctx context.Context, token string) (string, string, error)
 	UpdateTokenLastUsed(ctx context.Context, uid, tokenId string, t time.Time) error
+	SaveLink(ctx context.Context, uid string, link LinkInfo) error
 }
 
 type FirestoreDB struct {
@@ -148,6 +149,20 @@ func (db *FirestoreDB) GetLinks(ctx context.Context, uid string, since *time.Tim
 	}
 
 	return links, nextPageToken, nil
+}
+
+func (db *FirestoreDB) SaveLink(ctx context.Context, uid string, link LinkInfo) error {
+	_, _, err := db.Client.Collection("users").Doc(uid).Collection("links").Add(ctx, map[string]interface{}{
+		"url":         link.URL,
+		"title":       link.Title,
+		"description": link.Description,
+		"tags":        link.Tags,
+		"notes":       link.Notes,
+		"created_at":  link.CreatedAt,
+		"star":        "none",
+		"favicon":     link.Favicon,
+	})
+	return err
 }
 
 func (db *FirestoreDB) ValidateToken(ctx context.Context, token string) (string, string, error) {
@@ -297,8 +312,43 @@ func verifyToken(ctx context.Context, authHeader string) (string, error) {
 	return token.UID, nil
 }
 
+func verifyTokenOrPAT(ctx context.Context, authHeader string) (string, bool, string, error) {
+	if authHeader == "" {
+		return "", false, "", fmt.Errorf("no authorization header provided")
+	}
+
+	parts := strings.Split(authHeader, " ")
+	if len(parts) != 2 || strings.ToLower(parts[0]) != "bearer" {
+		return "", false, "", fmt.Errorf("invalid authorization header format (expected Bearer <token>)")
+	}
+
+	token := parts[1]
+
+	if strings.HasPrefix(token, "lv_pat_") {
+		uid, tokenId, err := dbInstance.ValidateToken(ctx, token)
+		if err != nil {
+			return "", false, "", err
+		}
+		// Update last used asynchronously
+		go func() {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = dbInstance.UpdateTokenLastUsed(bgCtx, uid, tokenId, time.Now())
+		}()
+		return uid, true, tokenId, nil
+	}
+
+	uid, err := verifyToken(ctx, authHeader)
+	if err != nil {
+		return "", false, "", err
+	}
+	return uid, false, "", nil
+}
+
 type AnalyzeRequest struct {
-	URL string `json:"url"`
+	URL       string `json:"url"`
+	Notes     string `json:"notes,omitempty"`
+	CreatedAt string `json:"created_at,omitempty"`
 }
 
 type AnalyzeResponse struct {
@@ -453,13 +503,13 @@ func analyzeLinkHandler(w http.ResponseWriter, r *http.Request) {
 
 	// 1. Verify User Authentication
 	authHeader := r.Header.Get("Authorization")
-	uid, err := verifyToken(ctx, authHeader)
+	uid, isPAT, _, err := verifyTokenOrPAT(ctx, authHeader)
 	if err != nil {
 		log.Printf("Authentication failed: %v", err)
 		http.Error(w, fmt.Sprintf("Unauthorized: %v", err), http.StatusUnauthorized)
 		return
 	}
-	log.Printf("User %s authorized successfully", uid)
+	log.Printf("User %s authorized successfully (isPAT: %t)", uid, isPAT)
 
 	// 2. Parse Request URL
 	var req AnalyzeRequest
@@ -593,13 +643,40 @@ func analyzeLinkHandler(w http.ResponseWriter, r *http.Request) {
 		faviconBase64 = fetchFaviconAsBase64(ctx, faviconURL)
 	}
 
+	createdAt := time.Now().Format(time.RFC3339)
+	if req.CreatedAt != "" {
+		if parsed, err := time.Parse(time.RFC3339, req.CreatedAt); err == nil {
+			createdAt = parsed.Format(time.RFC3339)
+		} else if parsedDate, err := time.Parse("2006-01-02", req.CreatedAt); err == nil {
+			createdAt = parsedDate.Format(time.RFC3339)
+		}
+	}
+
 	resp := AnalyzeResponse{
 		URL:         req.URL,
 		Title:       aiResult.Title,
 		Description: aiResult.Description,
 		Tags:        aiResult.Tags,
-		CreatedAt:   time.Now().Format(time.RFC3339),
+		CreatedAt:   createdAt,
 		Favicon:     faviconBase64,
+	}
+
+	if isPAT {
+		log.Printf("Saving link directly to Firestore for user %s via PAT", uid)
+		err = dbInstance.SaveLink(ctx, uid, LinkInfo{
+			URL:         resp.URL,
+			Title:       resp.Title,
+			Description: resp.Description,
+			Tags:        resp.Tags,
+			Notes:       req.Notes,
+			CreatedAt:   resp.CreatedAt,
+			Favicon:     resp.Favicon,
+		})
+		if err != nil {
+			log.Printf("Failed to save link to Firestore via PAT: %v", err)
+			http.Error(w, fmt.Sprintf("Failed to save link: %v", err), http.StatusInternalServerError)
+			return
+		}
 	}
 
 	w.Header().Set("Content-Type", "application/json")
