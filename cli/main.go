@@ -138,7 +138,7 @@ func handleAdd(config *Config) {
 	addCmd.StringVar(date, "d", "", "Manually set the creation date (shorthand)")
 	backendURLFlag := addCmd.String("api", "", "Override the backend URL")
 
-	_ = addCmd.Parse(os.Args[2:])
+	_ = addCmd.Parse(reorderArgs(os.Args[2:]))
 
 	args := addCmd.Args()
 	if len(args) < 1 {
@@ -179,7 +179,7 @@ func handleList(config *Config) {
 	listCmd.IntVar(limit, "l", 20, "Number of links to show (shorthand)")
 	backendURLFlag := listCmd.String("api", "", "Override the backend URL")
 
-	_ = listCmd.Parse(os.Args[2:])
+	_ = listCmd.Parse(reorderArgs(os.Args[2:]))
 
 	if *backendURLFlag != "" {
 		config.BackendURL = strings.TrimSuffix(*backendURLFlag, "/")
@@ -228,6 +228,28 @@ func handleList(config *Config) {
 		)
 	}
 	w.Flush()
+}
+func reorderArgs(args []string) []string {
+	var flags []string
+	var positionals []string
+
+	i := 0
+	for i < len(args) {
+		if strings.HasPrefix(args[i], "-") {
+			flags = append(flags, args[i])
+			// If the next arg is not a flag, it's the value for this flag
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				flags = append(flags, args[i+1])
+				i += 2
+			} else {
+				i++
+			}
+		} else {
+			positionals = append(positionals, args[i])
+			i++
+		}
+	}
+	return append(flags, positionals...)
 }
 
 // loadConfig loads configuration from env files or system environment
