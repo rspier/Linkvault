@@ -152,6 +152,20 @@ func (db *FirestoreDB) GetLinks(ctx context.Context, uid string, since *time.Tim
 }
 
 func (db *FirestoreDB) SaveLink(ctx context.Context, uid string, link LinkInfo) error {
+	// Query to check if URL already exists for this user
+	iter := db.Client.Collection("users").Doc(uid).Collection("links").
+		Where("url", "==", link.URL).
+		Limit(1).
+		Documents(ctx)
+	defer iter.Stop()
+
+	if _, err := iter.Next(); err != iterator.Done {
+		if err == nil {
+			return fmt.Errorf("URL is already saved in your vault")
+		}
+		return err
+	}
+
 	_, _, err := db.Client.Collection("users").Doc(uid).Collection("links").Add(ctx, map[string]interface{}{
 		"url":         link.URL,
 		"title":       link.Title,
