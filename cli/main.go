@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/csv"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -112,6 +113,7 @@ func printHelp() {
 	fmt.Println("\n  list                  List your saved links")
 	fmt.Println("    Options:")
 	fmt.Println("      -l, -limit <num>   Number of links to show (defaults to 20)")
+	fmt.Println("      -f, -format <f>    Output format: table (default), csv, json")
 	fmt.Println("      -api <url>         Override backend API URL")
 	fmt.Println("\n  update <id>           Update fields of an existing link")
 	fmt.Println("    Options:")
@@ -189,6 +191,8 @@ func handleList(config *Config) {
 	listCmd := flag.NewFlagSet("list", flag.ExitOnError)
 	limit := listCmd.Int("limit", 20, "Number of links to show")
 	listCmd.IntVar(limit, "l", 20, "Number of links to show (shorthand)")
+	format := listCmd.String("format", "table", "Output format: table, csv, json")
+	listCmd.StringVar(format, "f", "table", "Output format: table, csv, json (shorthand)")
 	backendURLFlag := listCmd.String("api", "", "Override the backend URL")
 
 	_ = listCmd.Parse(reorderArgs(os.Args[2:]))
@@ -202,7 +206,6 @@ func handleList(config *Config) {
 		os.Exit(1)
 	}
 
-	fmt.Println("Fetching links...")
 	links, err := fetchLinks(config, *limit)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
@@ -210,36 +213,74 @@ func handleList(config *Config) {
 	}
 
 	if len(links) == 0 {
-		fmt.Println("No links found.")
+		if *format == "json" {
+			fmt.Println("[]")
+		} else if *format == "csv" {
+			// print header only
+			fmt.Println("id,created_at,title,url,tags")
+		} else {
+			fmt.Println("No links found.")
+		}
 		return
 	}
 
-	fmt.Println()
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
-	fmt.Fprintln(w, "ADDED\tTITLE\tURL\tTAGS")
-	for _, link := range links {
-		title := link.Title
-		if len(title) > 40 {
-			title = title[:37] + "..."
+	switch strings.ToLower(*format) {
+	case "json":
+		bytes, err := json.MarshalIndent(links, "", "  ")
+		if err != nil {
+			fmt.Printf("Error encoding JSON: %v\n", err)
+			os.Exit(1)
 		}
-		tags := strings.Join(link.Tags, ", ")
-		if len(tags) > 25 {
-			tags = tags[:22] + "..."
-		}
+		fmt.Println(string(bytes))
 
-		addedDate := "N/A"
-		if parsed, err := time.Parse(time.RFC3339, link.CreatedAt); err == nil {
-			addedDate = parsed.Format("2006-01-02")
+	case "csv":
+		writer := csv.NewWriter(os.Stdout)
+		_ = writer.Write([]string{"id", "created_at", "title", "url", "tags"})
+		for _, link := range links {
+			_ = writer.Write([]string{
+				link.ID,
+				link.CreatedAt,
+				link.Title,
+				link.URL,
+				strings.Join(link.Tags, ","),
+			})
 		}
+		writer.Flush()
 
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n",
-			addedDate,
-			title,
-			link.URL,
-			tags,
-		)
+	default: // table
+		fmt.Println()
+		w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
+		fmt.Fprintln(w, "ID\tADDED\tTITLE\tURL\tTAGS")
+		for _, link := range links {
+			idVal := link.ID
+			if len(idVal) > 20 {
+				idVal = idVal[:17] + "..."
+			}
+
+			title := link.Title
+			if len(title) > 30 {
+				title = title[:27] + "..."
+			}
+			tags := strings.Join(link.Tags, ", ")
+			if len(tags) > 20 {
+				tags = tags[:17] + "..."
+			}
+
+			addedDate := "N/A"
+			if parsed, err := time.Parse(time.RFC3339, link.CreatedAt); err == nil {
+				addedDate = parsed.Format("2006-01-02")
+			}
+
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
+				idVal,
+				addedDate,
+				title,
+				link.URL,
+				tags,
+			)
+		}
+		w.Flush()
 	}
-	w.Flush()
 }
 func reorderArgs(args []string) []string {
 	var flags []string
