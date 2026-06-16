@@ -55,6 +55,7 @@ type Database interface {
 	UpdateTokenLastUsed(ctx context.Context, uid, tokenId string, t time.Time) error
 	SaveLink(ctx context.Context, uid string, link LinkInfo, checkDuplicate bool) error
 	LinkExists(ctx context.Context, uid, url string) (bool, error)
+	UpdateLink(ctx context.Context, uid, linkId string, updates []firestore.Update) error
 }
 
 type FirestoreDB struct {
@@ -189,6 +190,14 @@ func (db *FirestoreDB) SaveLink(ctx context.Context, uid string, link LinkInfo, 
 		"star":        "none",
 		"favicon":     link.Favicon,
 	})
+	return err
+}
+
+func (db *FirestoreDB) UpdateLink(ctx context.Context, uid, linkId string, updates []firestore.Update) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	_, err := db.Client.Collection("users").Doc(uid).Collection("links").Doc(linkId).Update(ctx, updates)
 	return err
 }
 
@@ -725,6 +734,103 @@ func analyzeLinkHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+type UpdateLinkRequest struct {
+	ID          string    `json:"id"`
+	Title       *string   `json:"title,omitempty"`
+	Description *string   `json:"description,omitempty"`
+	Tags        *[]string `json:"tags,omitempty"`
+	Notes       *string   `json:"notes,omitempty"`
+	Star        *string   `json:"star,omitempty"`
+	CreatedAt   *string   `json:"created_at,omitempty"`
+}
+
+func updateLinkHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+
+	if r.Method == "OPTIONS" {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	if r.Method != "POST" {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	ctx := r.Context()
+	authHeader := r.Header.Get("Authorization")
+	uid, _, _, err := verifyTokenOrPAT(ctx, authHeader)
+	if err != nil {
+		log.Printf("Authentication failed: %v", err)
+		http.Error(w, fmt.Sprintf("Unauthorized: %v", err), http.StatusUnauthorized)
+		return
+	}
+
+	var req UpdateLinkRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid JSON body", http.StatusBadRequest)
+		return
+	}
+
+	if req.ID == "" {
+		http.Error(w, "Field 'id' is required", http.StatusBadRequest)
+		return
+	}
+
+	var updates []firestore.Update
+
+	if req.Title != nil {
+		updates = append(updates, firestore.Update{Path: "title", Value: *req.Title})
+	}
+	if req.Description != nil {
+		updates = append(updates, firestore.Update{Path: "description", Value: *req.Description})
+	}
+	if req.Tags != nil {
+		updates = append(updates, firestore.Update{Path: "tags", Value: *req.Tags})
+	}
+	if req.Notes != nil {
+		updates = append(updates, firestore.Update{Path: "notes", Value: *req.Notes})
+	}
+	if req.Star != nil {
+		starVal := *req.Star
+		if starVal != "starred" && starVal != "none" {
+			http.Error(w, "Invalid 'star' value (expected 'starred' or 'none')", http.StatusBadRequest)
+			return
+		}
+		updates = append(updates, firestore.Update{Path: "star", Value: starVal})
+	}
+	if req.CreatedAt != nil {
+		createdAt := *req.CreatedAt
+		if parsed, err := time.Parse(time.RFC3339, createdAt); err == nil {
+			createdAt = parsed.Format(time.RFC3339)
+		} else if parsedDate, err := time.Parse("2006-01-02", createdAt); err == nil {
+			createdAt = parsedDate.Format(time.RFC3339)
+		} else {
+			http.Error(w, "Invalid 'created_at' format (expected YYYY-MM-DD or RFC3339)", http.StatusBadRequest)
+			return
+		}
+		updates = append(updates, firestore.Update{Path: "created_at", Value: createdAt})
+	}
+
+	if len(updates) == 0 {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"status": "success", "message": "no changes requested"})
+		return
+	}
+
+	err = dbInstance.UpdateLink(ctx, uid, req.ID, updates)
+	if err != nil {
+		log.Printf("Failed to update link: %v", err)
+		http.Error(w, fmt.Sprintf("Database update failed: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"status": "success"})
+}
+
 func main() {
 	initFirebase()
 
@@ -734,6 +840,7 @@ func main() {
 	}
 
 	http.HandleFunc("/api/links", analyzeLinkHandler)
+	http.HandleFunc("/api/links/update", updateLinkHandler)
 	http.HandleFunc("/api/backup", backupHandler)
 	http.HandleFunc("/api/prefs/backup-tokens", backupTokensHandler)
 

@@ -79,6 +79,8 @@ func main() {
 		handleAdd(config)
 	case "list":
 		handleList(config)
+	case "update":
+		handleUpdate(config)
 	default:
 		fmt.Printf("Unknown command: %s\n\n", subcommand)
 		printUsage()
@@ -91,6 +93,7 @@ func printUsage() {
 	fmt.Println("\nCommands:")
 	fmt.Println("  add <url>     Analyze and save a new URL")
 	fmt.Println("  list          List your saved links")
+	fmt.Println("  update <id>   Update fields of a saved link")
 	fmt.Println("  help          Show detailed instructions and authentication setup")
 }
 
@@ -110,6 +113,15 @@ func printHelp() {
 	fmt.Println("    Options:")
 	fmt.Println("      -l, -limit <num>   Number of links to show (defaults to 20)")
 	fmt.Println("      -api <url>         Override backend API URL")
+	fmt.Println("\n  update <id>           Update fields of an existing link")
+	fmt.Println("    Options:")
+	fmt.Println("      -t, -title <text>        Update the title")
+	fmt.Println("      -desc, -description <t>  Update the description")
+	fmt.Println("      -tags <t1,t2,...>        Update the tags (comma-separated)")
+	fmt.Println("      -n, -notes <text>        Update personal notes")
+	fmt.Println("      -star <starred|none>     Update starred status")
+	fmt.Println("      -d, -date <date>         Update creation date")
+	fmt.Println("      -api <url>               Override backend API URL")
 	fmt.Println("\n  help                  Display this help screen")
 	fmt.Println("\n--------------------------------------------------")
 	fmt.Println("              AUTHENTICATION SETUP                ")
@@ -383,4 +395,145 @@ func fetchLinks(config *Config, limit int) ([]BackupLink, error) {
 		return nil, err
 	}
 	return response.Links, nil
+}
+
+type UpdateLinkRequestPayload struct {
+	ID          string    `json:"id"`
+	Title       *string   `json:"title,omitempty"`
+	Description *string   `json:"description,omitempty"`
+	Tags        *[]string `json:"tags,omitempty"`
+	Notes       *string   `json:"notes,omitempty"`
+	Star        *string   `json:"star,omitempty"`
+	CreatedAt   *string   `json:"created_at,omitempty"`
+}
+
+func handleUpdate(config *Config) {
+	updateCmd := flag.NewFlagSet("update", flag.ExitOnError)
+	title := updateCmd.String("title", "", "Update the title")
+	updateCmd.StringVar(title, "t", "", "Update the title (shorthand)")
+	description := updateCmd.String("description", "", "Update the description")
+	updateCmd.StringVar(description, "desc", "", "Update the description (shorthand)")
+	tagsStr := updateCmd.String("tags", "", "Update the tags (comma-separated list)")
+	notes := updateCmd.String("notes", "", "Update personal notes")
+	updateCmd.StringVar(notes, "n", "", "Update personal notes (shorthand)")
+	star := updateCmd.String("star", "", "Update starred status (starred|none)")
+	date := updateCmd.String("date", "", "Update creation date (RFC3339 format, or YYYY-MM-DD)")
+	updateCmd.StringVar(date, "d", "", "Update creation date (shorthand)")
+	backendURLFlag := updateCmd.String("api", "", "Override the backend URL")
+
+	_ = updateCmd.Parse(reorderArgs(os.Args[2:]))
+
+	args := updateCmd.Args()
+	if len(args) < 1 {
+		fmt.Println("Usage: linkvault-cli update [options] <link-id>")
+		fmt.Println("\nOptions:")
+		updateCmd.PrintDefaults()
+		os.Exit(1)
+	}
+	linkID := args[0]
+
+	if *backendURLFlag != "" {
+		config.BackendURL = strings.TrimSuffix(*backendURLFlag, "/")
+	}
+
+	if config.Token == "" {
+		fmt.Println("Error: LINKVAULT_TOKEN is not set. Please set it in your environment or .env file.")
+		os.Exit(1)
+	}
+
+	// We only want to send fields that are explicitly set via command line flags.
+	// Since Go's flag package overrides defaults, we check updateCmd.Lookup().Changed.
+	// But standard flag doesn't track "Changed" directly unless we use flag.Visit or check parsed parameters.
+	// Let's use flag.Visit to know which flags were explicitly set.
+	var (
+		hasTitle       bool
+		hasDescription bool
+		hasTags        bool
+		hasNotes       bool
+		hasStar        bool
+		hasDate        bool
+	)
+
+	updateCmd.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "title", "t":
+			hasTitle = true
+		case "description", "desc":
+			hasDescription = true
+		case "tags":
+			hasTags = true
+		case "notes", "n":
+			hasNotes = true
+		case "star":
+			hasStar = true
+		case "date", "d":
+			hasDate = true
+		}
+	})
+
+	payload := UpdateLinkRequestPayload{ID: linkID}
+	if hasTitle {
+		payload.Title = title
+	}
+	if hasDescription {
+		payload.Description = description
+	}
+	if hasTags {
+		var tagsList []string
+		if *tagsStr != "" {
+			parts := strings.Split(*tagsStr, ",")
+			for _, part := range parts {
+				tagsList = append(tagsList, strings.TrimSpace(part))
+			}
+		} else {
+			tagsList = []string{}
+		}
+		payload.Tags = &tagsList
+	}
+	if hasNotes {
+		payload.Notes = notes
+	}
+	if hasStar {
+		payload.Star = star
+	}
+	if hasDate {
+		payload.CreatedAt = date
+	}
+
+	// Check if we have any changes to update
+	if !hasTitle && !hasDescription && !hasTags && !hasNotes && !hasStar && !hasDate {
+		fmt.Println("Error: At least one field to update must be specified.")
+		os.Exit(1)
+	}
+
+	url := fmt.Sprintf("%s/api/links/update", config.BackendURL)
+	reqBody, err := json.Marshal(payload)
+	if err != nil {
+		fmt.Printf("Error encoding request: %v\n", err)
+		os.Exit(1)
+	}
+
+	req, err := http.NewRequest("POST", url, bytes.NewBuffer(reqBody))
+	if err != nil {
+		fmt.Printf("Error creating request: %v\n", err)
+		os.Exit(1)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+config.Token)
+
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		fmt.Printf("Network error: %v\n", err)
+		os.Exit(1)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		bodyBytes, _ := io.ReadAll(resp.Body)
+		fmt.Printf("Error updating link (HTTP %d): %s\n", resp.StatusCode, string(bodyBytes))
+		os.Exit(1)
+	}
+
+	fmt.Println("Successfully updated link fields!")
 }

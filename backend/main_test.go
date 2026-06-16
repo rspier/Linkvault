@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"cloud.google.com/go/firestore"
 )
 
 func TestStripTags(t *testing.T) {
@@ -276,6 +278,54 @@ func (m *MockDB) ValidateToken(ctx context.Context, token string) (string, strin
 func (m *MockDB) UpdateTokenLastUsed(ctx context.Context, uid, tokenId string, t time.Time) error {
 	m.LastUsed[tokenId] = t
 	return nil
+}
+
+func (m *MockDB) SaveLink(ctx context.Context, uid string, link LinkInfo, checkDuplicate bool) error {
+	if checkDuplicate {
+		exists, _ := m.LinkExists(ctx, uid, link.URL)
+		if exists {
+			return fmt.Errorf("URL is already saved in your vault")
+		}
+	}
+	m.Links[uid] = append(m.Links[uid], link)
+	return nil
+}
+
+func (m *MockDB) LinkExists(ctx context.Context, uid, url string) (bool, error) {
+	for _, l := range m.Links[uid] {
+		if l.URL == url {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (m *MockDB) UpdateLink(ctx context.Context, uid, linkId string, updates []firestore.Update) error {
+	links := m.Links[uid]
+	for idx, l := range links {
+		if l.ID == linkId {
+			// Apply updates
+			for _, up := range updates {
+				switch up.Path {
+				case "title":
+					l.Title = up.Value.(string)
+				case "description":
+					l.Description = up.Value.(string)
+				case "notes":
+					l.Notes = up.Value.(string)
+				case "star":
+					l.Star = up.Value.(string)
+				case "created_at":
+					l.CreatedAt = up.Value.(string)
+				case "tags":
+					l.Tags = up.Value.([]string)
+				}
+			}
+			m.Links[uid][idx] = l
+			return nil
+		}
+	}
+	return fmt.Errorf("link not found")
 }
 
 func TestHashTokenAndUUID(t *testing.T) {
