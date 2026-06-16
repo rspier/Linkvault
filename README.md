@@ -76,3 +76,70 @@ Because GitHub Pages is a static file server, it executes in **Offline mode** ut
    - Set the directory folder selector to **`/ (root)`**.
 5. Save the configuration. GitHub will deploy and host your application at `https://<your-username>.github.io/<your-repository-name>/`.
 
+---
+
+## 🛠️ LinkVault CLI Tool
+
+LinkVault includes a powerful command-line interface (CLI) to manage your links directly from your terminal. 
+
+### 1. Installation & Setup
+
+Build the CLI binary from the `cli/` directory:
+```bash
+cd cli
+go build -o linkvault-cli .
+```
+
+To configure authentication:
+1. Open the LinkVault web app, navigate to Preferences / Settings, and generate a **Personal Access Token (PAT)** (starts with `lv_pat_`).
+2. Add your token to your shell environment or a `.env` file:
+   ```bash
+   export LINKVAULT_TOKEN="lv_pat_xxxxxx"
+   # Optional: default is http://localhost:8080
+   export LINKVAULT_API_URL="https://your-backend-api.com"
+   ```
+
+---
+
+### 2. CLI Commands & Examples
+
+#### A) Save a New Link (`add`)
+Analyze a webpage using Gemini AI and save it to your vault:
+```bash
+# Basic usage
+./linkvault-cli add "https://go.dev"
+
+# Save with custom notes and a custom date
+./linkvault-cli add "https://go.dev" -n "Learning Golang" -d "2026-06-01"
+```
+
+#### B) List Saved Links (`list`)
+Fetch your stored links in various formats:
+```bash
+# Default table layout (includes truncated IDs)
+./linkvault-cli list -limit 10
+
+# Output as CSV
+./linkvault-cli list -format csv
+
+# Output as JSON
+./linkvault-cli list -f json
+```
+
+#### C) Update Link Fields (`update`)
+Modify any field of a saved link by passing its ID:
+```bash
+# Update the title and notes
+./linkvault-cli update <link-id> -t "New Title" -n "Read this later"
+
+# Update tags (comma-separated list)
+./linkvault-cli update <link-id> -tags "go,programming,backend"
+
+# Star/unstar a link
+./linkvault-cli update <link-id> -star starred
+./linkvault-cli update <link-id> -star none
+
+# Update creation date (parsed in your local timezone)
+./linkvault-cli update <link-id> -d "2021-12-29"
+```
+
