@@ -173,7 +173,20 @@ func handleAdd(config *Config) {
 	}
 
 	fmt.Printf("Analyzing and saving URL: %s...\n", targetURL)
-	analysis, err := addLink(config, targetURL, *notes, *date)
+	
+	apiDate := *date
+	if apiDate != "" {
+		if parsedLocal, err := time.ParseInLocation("2006-01-02", apiDate, time.Local); err == nil {
+			apiDate = parsedLocal.Format(time.RFC3339)
+		} else if parsedRFC, err := time.Parse(time.RFC3339, apiDate); err == nil {
+			apiDate = parsedRFC.Format(time.RFC3339)
+		} else {
+			fmt.Printf("Error: Invalid date format %q. Expected YYYY-MM-DD or RFC3339.\n", apiDate)
+			os.Exit(1)
+		}
+	}
+
+	analysis, err := addLink(config, targetURL, *notes, apiDate)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
 		os.Exit(1)
@@ -538,7 +551,18 @@ func handleUpdate(config *Config) {
 		payload.Star = star
 	}
 	if hasDate {
-		payload.CreatedAt = date
+		dStr := *date
+		// Try parsing as simple YYYY-MM-DD in local time
+		if parsedLocal, err := time.ParseInLocation("2006-01-02", dStr, time.Local); err == nil {
+			formatted := parsedLocal.Format(time.RFC3339)
+			payload.CreatedAt = &formatted
+		} else if parsedRFC, err := time.Parse(time.RFC3339, dStr); err == nil {
+			formatted := parsedRFC.Format(time.RFC3339)
+			payload.CreatedAt = &formatted
+		} else {
+			fmt.Printf("Error: Invalid date format %q. Expected YYYY-MM-DD or RFC3339.\n", dStr)
+			os.Exit(1)
+		}
 	}
 
 	// Check if we have any changes to update
