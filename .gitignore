@@ -9,3 +9,4 @@ coverage/
 .firebase
 backend/linkvault-backend
 cli/linkvault-cli
+venv

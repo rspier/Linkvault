@@ -403,7 +403,18 @@ export default function App() {
 
   // App logic state
   const [links, setLinks] = useState<Link[]>([]);
+  const [searchInputValue, setSearchInputValue] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+
+  // Debounce search input to avoid filtering on every keystroke
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearchQuery(searchInputValue);
+    }, 300); // 300ms debounce delay
+
+    return () => clearTimeout(timer);
+  }, [searchInputValue]);
+
   const [selectedStarFilter, setSelectedStarFilter] = useState<'all' | 'starred' | 'yellow' | 'blue' | 'green' | 'red' | 'orange'>('all');
   const [isAdding, setIsAdding] = useState(false);
   const [newUrl, setNewUrl] = useState('');
@@ -1038,8 +1049,8 @@ export default function App() {
             <input 
               type="text" 
               placeholder={`Search ${links.length || ''} links...`}
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              value={searchInputValue}
+              onChange={(e) => setSearchInputValue(e.target.value)}
               className="w-full bg-slate-100 border-none rounded-lg py-2.5 pl-10 pr-4 text-sm focus:ring-2 focus:ring-indigo-500 outline-none transition-shadow placeholder:text-slate-400 font-medium"
             />
           </div>
@@ -1289,6 +1300,7 @@ export default function App() {
                                   key={tag} 
                                   onClick={(e) => {
                                     e.stopPropagation();
+                                    setSearchInputValue(tag);
                                     setSearchQuery(tag);
                                   }}
                                   className="text-[10px] font-bold bg-slate-100 hover:bg-indigo-50 text-slate-500 hover:text-indigo-600 px-2.5 py-1 rounded-md border border-slate-200/40 transition-colors"
@@ -1406,6 +1418,7 @@ export default function App() {
                       <button
                         key={tag}
                         onClick={() => {
+                          setSearchInputValue(tag);
                           setSearchQuery(tag);
                           window.location.hash = 'library';
                         }}
@@ -1766,6 +1779,19 @@ export default function App() {
                   )}
                   <span className="uppercase tracking-widest text-xs">Force Update & Clear Cache</span>
                 </button>
+
+                <div className="pt-4 border-t border-slate-100 space-y-2.5 text-xs font-semibold">
+                  <div className="flex justify-between items-center">
+                    <span className="text-slate-400 uppercase tracking-widest text-[9px]">Git Commit</span>
+                    <span className="font-mono text-slate-700 select-all">
+                      {__COMMIT_HASH__}{__IS_DIRTY__ ? '*' : ''}
+                    </span>
+                  </div>
+                  <div className="flex justify-between items-center">
+                    <span className="text-slate-400 uppercase tracking-widest text-[9px]">Build Timestamp</span>
+                    <span className="text-slate-700">{new Date(__BUILD_TIMESTAMP__).toLocaleString()}</span>
+                  </div>
+                </div>
               </div>
 
               {/* Actions Card */}
