@@ -93,7 +93,7 @@ def resolve_url(url):
     
     # Common shortener domains
     shorteners = {
-        "share.google", "bit.ly", "tinyurl.com", "t.co", "goo.gl", 
+        "share.google", "search.app", "bit.ly", "tinyurl.com", "t.co", "goo.gl", 
         "rebrand.ly", "is.gd", "buff.ly", "ow.ly", "t.ly", "lnkd.in", 
         "db.tt", "qr.ae", "adf.ly", "bit.do", "cur.lv", "tiny.cc"
     }
