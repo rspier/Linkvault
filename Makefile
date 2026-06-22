@@ -96,6 +96,16 @@ deploy-frontend: build-frontend
 	@echo "Deploying React frontend to Firebase Hosting..."
 	npx firebase-tools deploy --only hosting --project=$$VITE_FIREBASE_PROJECT_ID
 
+.PHONY: deploy-rules
+deploy-rules:
+	@if [ -z "$$VITE_FIREBASE_PROJECT_ID" ]; then \
+		echo "Error: VITE_FIREBASE_PROJECT_ID environment variable is missing."; \
+		exit 1; \
+	fi
+	@echo "Deploying Firestore security rules..."
+	npx firebase-tools deploy --only firestore:rules --project=$$VITE_FIREBASE_PROJECT_ID
+
 .PHONY: deploy
-deploy: deploy-backend deploy-frontend
+deploy: deploy-backend deploy-frontend deploy-rules
 	@echo "LinkVault successfully deployed to production!"
+
